@@ -1,17 +1,16 @@
 /**
- * 黄果短剧 / 黄果 AI 成人短剧 - Rex 模块
- * 适配自 HGhubX QuickJS 源（public / legacy edge）
- * 仅供学习交流，请遵守当地法律法规与站点条款
+ * 黄果短剧 - Rex 模块 v1.1.0
+ * 修复：封面解密代理、详情不再逐集卡死、优先直连公开 API
  */
 var WidgetMetadata = {
   id: "com.huangguo.duanju",
   title: "黄果短剧",
-  description: "黄果 AI 短剧 / 漫剧：最新、热门、分类、搜索、详情与播放",
+  description: "黄果 AI 短剧/漫剧（列表+搜索+详情）。播放依赖线路是否开放匿名地址。",
   author: "adapted",
   site: "https://huangguoai.com",
-  version: "1.0.0",
+  version: "1.1.0",
   requiredVersion: "0.0.1",
-  detailCacheDuration: 120,
+  detailCacheDuration: 60,
   globalParams: [
     {
       name: "baseUrl",
@@ -19,6 +18,20 @@ var WidgetMetadata = {
       type: "input",
       value: "https://huangguoai.com",
       description: "可填镜像，末尾不要斜杠"
+    },
+    {
+      name: "coverProxy",
+      title: "封面解密代理",
+      type: "input",
+      value: "https://huangguo.wulii.de5.net",
+      description: "封面是 AES 密文，需代理解密后才能显示"
+    },
+    {
+      name: "coverToken",
+      title: "封面代理 Token",
+      type: "input",
+      value: "hg8f3a2c91b7e04d6a",
+      description: "代理 token，一般不用改"
     }
   ],
   modules: [
@@ -26,21 +39,21 @@ var WidgetMetadata = {
       id: "newest",
       title: "最近上新",
       functionName: "loadNewest",
-      cacheDuration: 600,
+      cacheDuration: 300,
       params: [{ name: "page", title: "页码", type: "page" }]
     },
     {
       id: "hot",
       title: "热门推荐",
       functionName: "loadHot",
-      cacheDuration: 600,
+      cacheDuration: 300,
       params: [{ name: "page", title: "页码", type: "page" }]
     },
     {
       id: "rank",
       title: "排行榜",
       functionName: "loadRank",
-      cacheDuration: 900,
+      cacheDuration: 600,
       params: [
         {
           name: "kind",
@@ -59,7 +72,7 @@ var WidgetMetadata = {
       id: "ai_duanju",
       title: "AI成人短剧",
       functionName: "loadCategory",
-      cacheDuration: 600,
+      cacheDuration: 300,
       params: [
         { name: "cate", title: "分类", type: "constant", value: "ai-duanju" },
         {
@@ -80,7 +93,7 @@ var WidgetMetadata = {
       id: "ai_manju",
       title: "AI成人漫剧",
       functionName: "loadCategory",
-      cacheDuration: 600,
+      cacheDuration: 300,
       params: [
         { name: "cate", title: "分类", type: "constant", value: "ai-manju" },
         {
@@ -101,7 +114,7 @@ var WidgetMetadata = {
       id: "original",
       title: "原创",
       functionName: "loadOriginal",
-      cacheDuration: 600,
+      cacheDuration: 300,
       params: [
         {
           name: "sort",
@@ -121,174 +134,115 @@ var WidgetMetadata = {
   search: {
     title: "搜索",
     functionName: "searchVideos",
-    params: [
-      { name: "page", title: "页码", type: "page" }
-    ]
+    params: [{ name: "page", title: "页码", type: "page" }]
   }
 };
 
-// ========== 基础工具 ==========
 function baseOrigin(params) {
   var b = String((params && params.baseUrl) || "https://huangguoai.com").replace(/\/+$/, "");
   if (!b) throw new Error("未配置线路地址");
   return b;
 }
-
+function coverProxyBase(params) {
+  return String((params && params.coverProxy) || "https://huangguo.wulii.de5.net").replace(/\/+$/, "");
+}
+function coverToken(params) {
+  return String((params && params.coverToken) || "hg8f3a2c91b7e04d6a");
+}
 function enc(s) {
   return encodeURIComponent(String(s == null ? "" : s));
 }
-
 function safeJson(text) {
   if (text == null || text === "") return null;
   if (typeof text === "object") return text;
-  try {
-    return JSON.parse(String(text));
-  } catch (e) {
-    return null;
-  }
+  try { return JSON.parse(String(text)); } catch (e) { return null; }
 }
-
-function unwrapApiBody(status, bodyText) {
+function commonHeaders(origin) {
+  return {
+    Accept: "application/json, text/plain, */*",
+    "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1",
+    Referer: origin + "/"
+  };
+}
+function unwrap(body) {
+  var parsed = typeof body === "object" && body !== null ? body : safeJson(body);
+  if (!parsed || typeof parsed !== "object") throw new Error("接口返回非 JSON");
+  if (parsed.status === 1) return "data" in parsed ? parsed.data : null;
+  throw new Error(String(parsed.msg || parsed.message || parsed.error || "接口返回失败"));
+}
+async function apiGet(origin, pathWithQuery) {
+  var resp = await Widget.http.get(origin + pathWithQuery, { headers: commonHeaders(origin) });
+  var status = resp.statusCode != null ? resp.statusCode : resp.status;
+  var data = resp.data;
   if (status === 401) throw new Error("需要登录或会话失效");
-  var trimmed = String(bodyText == null ? "" : bodyText).trim();
-  if (status < 200 || status >= 300) {
-    var parsedErr = safeJson(trimmed) || {};
-    var msg = parsedErr.msg || parsedErr.message || parsedErr.error;
-    throw new Error(msg ? ("HTTP " + status + ": " + msg) : ("HTTP " + status));
-  }
-  if (!trimmed) return null;
-  var parsed = safeJson(trimmed);
-  if (parsed === null) throw new Error("接口返回非 JSON");
-  if (parsed && typeof parsed === "object" && parsed.status === 1) {
-    return "data" in parsed ? parsed.data : null;
-  }
-  var m = parsed && (parsed.msg || parsed.message || parsed.error);
-  throw new Error(m ? String(m) : "接口返回失败");
+  if (status < 200 || status >= 300) throw new Error("HTTP " + status);
+  if (typeof data === "string") return unwrap(data);
+  if (data && typeof data === "object" && "status" in data) return unwrap(data);
+  return data;
 }
-
-/** 优先 public JSON，失败再 legacy edge */
 async function edgeGet(origin, pathWithQuery) {
-  var envelope = {
-    method: "GET",
-    path: pathWithQuery,
-    body: "",
-    content_type: ""
-  };
-  var headers = {
-    "Content-Type": "application/json",
-    Accept: "application/json",
-    Referer: origin + "/",
-    "User-Agent":
-      "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
-  };
-
-  // 1) public + X-HG-Public-JSON
+  var envelope = { method: "GET", path: pathWithQuery, body: "", content_type: "" };
+  var headers = Object.assign(commonHeaders(origin), { "Content-Type": "application/json" });
   try {
-    var pubHeaders = Object.assign({}, headers, { "X-HG-Public-JSON": "1" });
     var pubResp = await Widget.http.post(origin + "/api/public/request", envelope, {
-      headers: pubHeaders
+      headers: Object.assign({}, headers, { "X-HG-Public-JSON": "1" })
     });
     var pubStatus = pubResp.statusCode != null ? pubResp.statusCode : pubResp.status;
-    var pubText =
-      typeof pubResp.data === "string" ? pubResp.data : JSON.stringify(pubResp.data || "");
-    if (pubStatus !== 404 && pubStatus !== 405) {
-      var shouldFallback = false;
-      if (pubStatus === 400) {
-        var ej = safeJson(pubText) || {};
-        if (ej.error === "invalid_request" || ej.error === "unsupported_version") {
-          shouldFallback = true;
-        }
-      }
-      if (!shouldFallback) {
-        return unwrapApiBody(pubStatus, pubText);
-      }
-    }
-  } catch (e) {
-    // continue legacy
-  }
-
-  // 2) legacy edge
+    var pubText = typeof pubResp.data === "string" ? pubResp.data : JSON.stringify(pubResp.data || "");
+    if (pubStatus >= 200 && pubStatus < 300) return unwrap(pubText);
+  } catch (e) {}
   var legResp = await Widget.http.post(origin + "/api/edge/request", envelope, { headers: headers });
   var legStatus = legResp.statusCode != null ? legResp.statusCode : legResp.status;
-  var legText =
-    typeof legResp.data === "string" ? legResp.data : JSON.stringify(legResp.data || "");
-  return unwrapApiBody(legStatus, legText);
+  var legText = typeof legResp.data === "string" ? legResp.data : JSON.stringify(legResp.data || "");
+  if (legStatus < 200 || legStatus >= 300) throw new Error("HTTP " + legStatus);
+  return unwrap(legText);
 }
-
-async function edgePost(origin, path, bodyObj) {
-  var bodyStr = bodyObj == null ? "" : JSON.stringify(bodyObj);
-  var envelope = {
-    method: "POST",
-    path: path,
-    body: bodyStr ? btoa(unescape(encodeURIComponent(bodyStr))) : "",
-    content_type: bodyStr ? "application/json" : ""
-  };
-  // 部分环境没有 btoa，做兼容
-  if (bodyStr && typeof btoa !== "function") {
-    // 尽量仍用明文路径；部分网关只认 base64 body
-    envelope.body = bodyStr;
+async function apiGetSmart(origin, pathWithQuery) {
+  try { return await apiGet(origin, pathWithQuery); }
+  catch (e1) {
+    try { return await edgeGet(origin, pathWithQuery); }
+    catch (e2) { throw e1; }
   }
-  var headers = {
-    "Content-Type": "application/json",
-    Accept: "application/json",
-    Referer: origin + "/",
-    "User-Agent":
-      "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
-  };
-  // playback 常走 /api/playback/request 或 edge
-  var urls = [
-    origin + "/api/playback/request",
-    origin + "/api/edge/request",
-    origin + "/api/public/request"
-  ];
-  var lastErr = null;
-  for (var i = 0; i < urls.length; i++) {
-    try {
-      var resp = await Widget.http.post(urls[i], envelope, { headers: headers });
-      var st = resp.statusCode != null ? resp.statusCode : resp.status;
-      var text = typeof resp.data === "string" ? resp.data : JSON.stringify(resp.data || "");
-      return unwrapApiBody(st, text);
-    } catch (e) {
-      lastErr = e;
-    }
-  }
-  throw lastErr || new Error("播放接口失败");
 }
-
-function pickCover(item) {
+function absUrl(origin, u) {
+  u = String(u || "").trim();
+  if (!u) return "";
+  if (u.indexOf("//") === 0) return "https:" + u;
+  if (/^https?:\/\//i.test(u)) return u;
+  if (u.charAt(0) === "/") return origin + u;
+  return origin + "/" + u;
+}
+function proxiedCoverFixed(params, origin, rawCover) {
+  var full = absUrl(origin, rawCover);
+  if (!full) return "";
+  var proxy = coverProxyBase(params);
+  if (!proxy) return full;
+  var token = coverToken(params);
+  var out = proxy + "/?url=" + enc(full);
+  if (token) out += "&token=" + enc(token);
+  return out;
+}
+function pickCoverField(item) {
   if (!item) return "";
-  return (
-    item.cover ||
-    item.poster ||
-    item.cover_url ||
-    item.image ||
-    item.thumb ||
-    (item.cover_fallbacks && item.cover_fallbacks[0]) ||
-    ""
-  );
+  return item.cover || item.poster || item.cover_url || item.image || item.thumb ||
+    (item.cover_fallbacks && item.cover_fallbacks[0]) || "";
 }
-
-function mapVideoCard(item, origin) {
+function mapVideoCard(item, origin, params) {
   if (!item) return null;
   var id = item.id != null ? item.id : item.video_id;
   if (id == null) return null;
-  var title = item.title || item.name || ("作品 " + id);
-  var cover = pickCover(item);
-  if (cover && cover.indexOf("//") === 0) cover = "https:" + cover;
-  if (cover && cover.charAt(0) === "/") cover = origin + cover;
+  var title = item.title || item.name || "作品 " + id;
+  var cover = proxiedCoverFixed(params, origin, pickCoverField(item));
   return {
-    id: "hg:" + id,
-    type: "url",
-    mediaType: "tv",
+    id: "hg:" + id, type: "url", mediaType: "tv",
     title: String(title),
     coverUrl: cover || undefined,
     posterPath: cover || undefined,
     link: "hg://video/" + id,
-    description: item.desc || item.description || item.intro || undefined
+    description: item.description || item.desc || item.intro || undefined
   };
 }
-
-function mapList(data, origin) {
+function mapList(data, origin, params) {
   var list = [];
   if (!data) return list;
   if (Array.isArray(data)) list = data;
@@ -297,210 +251,154 @@ function mapList(data, origin) {
   else if (Array.isArray(data.videos)) list = data.videos;
   var out = [];
   for (var i = 0; i < list.length; i++) {
-    var m = mapVideoCard(list[i], origin);
+    var m = mapVideoCard(list[i], origin, params);
     if (m) out.push(m);
   }
   return out;
 }
-
 function parseVideoId(link) {
   var s = String(link || "");
-  var m = s.match(/hg:\/\/video\/(\d+)/) || s.match(/\/video\/(\d+)/) || s.match(/^(\d+)$/);
+  var m = s.match(/hg:\/\/video\/(\d+)/) || s.match(/\/video\/(\d+)/) || s.match(/^hg:(\d+)/) || s.match(/^(\d+)$/);
   return m ? m[1] : null;
 }
-
 function extractPlayUrl(obj) {
   if (!obj || typeof obj !== "object") return "";
   if (typeof obj.video_url === "string" && obj.video_url.trim()) return obj.video_url.trim();
-  if (typeof obj.video_url_hevc === "string" && obj.video_url_hevc.trim())
-    return obj.video_url_hevc.trim();
+  if (typeof obj.video_url_hevc === "string" && obj.video_url_hevc.trim()) return obj.video_url_hevc.trim();
   if (obj.streams) {
-    if (typeof obj.streams.main === "string" && obj.streams.main.trim())
-      return obj.streams.main.trim();
-    if (typeof obj.streams.hevc === "string" && obj.streams.hevc.trim())
-      return obj.streams.hevc.trim();
+    if (typeof obj.streams.main === "string" && obj.streams.main.trim()) return obj.streams.main.trim();
+    if (typeof obj.streams.hevc === "string" && obj.streams.hevc.trim()) return obj.streams.hevc.trim();
   }
-  if (typeof obj.url === "string" && obj.url.trim()) return obj.url.trim();
+  if (typeof obj.url === "string" && obj.url.trim() && /\.(m3u8|mp4)(\?|$)/i.test(obj.url)) return obj.url.trim();
   if (typeof obj.play_url === "string" && obj.play_url.trim()) return obj.play_url.trim();
   return "";
 }
+async function tryResolvePlay(origin, vid, epNum) {
+  var paths = [
+    "/api/videos/" + enc(vid) + "/play?ep=" + enc(epNum) + "&page_texts=0",
+    "/api/videos/" + enc(vid) + "/play?ep=" + enc(epNum)
+  ];
+  for (var i = 0; i < paths.length; i++) {
+    try {
+      var data = await apiGetSmart(origin, paths[i]);
+      var u = extractPlayUrl(data);
+      if (u) return u;
+    } catch (e) {}
+  }
+  return "";
+}
 
-// ========== 列表入口 ==========
 async function loadNewest(params) {
   var origin = baseOrigin(params);
   var page = Math.max(1, parseInt(params.page || "1", 10) || 1);
-  var data = await edgeGet(origin, "/api/videos?page=" + page + "&size=20&sort=new");
-  return mapList(data, origin);
+  var data = await apiGetSmart(origin, "/api/videos?page=" + page + "&size=20&page_size=20&sort=new");
+  return mapList(data, origin, params);
 }
-
 async function loadHot(params) {
   var origin = baseOrigin(params);
   var page = Math.max(1, parseInt(params.page || "1", 10) || 1);
-  var data = await edgeGet(origin, "/api/videos?page=" + page + "&size=20&sort=hot");
-  return mapList(data, origin);
+  var data = await apiGetSmart(origin, "/api/videos?page=" + page + "&size=20&page_size=20&sort=hot");
+  return mapList(data, origin, params);
 }
-
 async function loadRank(params) {
   var origin = baseOrigin(params);
   var kind = params.kind || "hot";
   if (kind !== "recommend" && kind !== "potential") kind = "hot";
-  var data = await edgeGet(origin, "/api/ranks/" + enc(kind));
-  return mapList(data, origin);
+  var data = await apiGetSmart(origin, "/api/ranks/" + enc(kind));
+  return mapList(data, origin, params);
 }
-
 async function loadCategory(params) {
   var origin = baseOrigin(params);
   var cate = params.cate || "ai-duanju";
   var sort = params.sort || "latest";
   var page = Math.max(1, parseInt(params.page || "1", 10) || 1);
-  var path =
-    "/api/videos/category/" +
-    enc(cate) +
-    "?page=" +
-    page +
-    "&size=20&sort=" +
-    enc(sort);
-  var data = await edgeGet(origin, path);
-  return mapList(data, origin);
+  var path = "/api/videos/category/" + enc(cate) + "?page=" + page + "&size=20&page_size=20&sort=" + enc(sort);
+  var data = await apiGetSmart(origin, path);
+  return mapList(data, origin, params);
 }
-
 async function loadOriginal(params) {
   var origin = baseOrigin(params);
   var sort = params.sort || "all";
   var page = Math.max(1, parseInt(params.page || "1", 10) || 1);
-  var path;
-  if (sort === "ai-manju" || sort === "ai-duanju") {
-    path =
-      "/api/videos/category/" +
-      enc(sort) +
-      "?is_original=1&page=" +
-      page +
-      "&size=20&sort=latest";
-  } else {
-    path = "/api/videos?is_original=1&page=" + page + "&size=20&sort=new";
-  }
-  var data = await edgeGet(origin, path);
-  return mapList(data, origin);
+  var path = (sort === "ai-manju" || sort === "ai-duanju")
+    ? "/api/videos/category/" + enc(sort) + "?is_original=1&page=" + page + "&size=20&page_size=20&sort=latest"
+    : "/api/videos?is_original=1&page=" + page + "&size=20&page_size=20&sort=new";
+  var data = await apiGetSmart(origin, path);
+  return mapList(data, origin, params);
 }
-
 async function searchVideos(params) {
   var origin = baseOrigin(params);
   var q = params.keyword || params.q || params.wd || "";
   var page = Math.max(1, parseInt(params.page || "1", 10) || 1);
   if (!String(q).trim()) return [];
-  var data = await edgeGet(
-    origin,
-    "/api/search?q=" + enc(q) + "&page=" + page + "&size=20&type=video"
-  );
-  return mapList(data, origin);
+  var data = await apiGetSmart(origin, "/api/search?q=" + enc(q) + "&page=" + page + "&size=20&type=video");
+  return mapList(data, origin, params);
 }
 
-// ========== 详情 + 播放 ==========
 async function loadDetail(link, params) {
-  var origin = baseOrigin(params || {});
+  params = params || {};
+  var origin = baseOrigin(params);
   var vid = parseVideoId(link);
   if (!vid) throw new Error("无效作品链接: " + link);
 
-  var detail = null;
-  try {
-    detail = await edgeGet(origin, "/api/videos/" + enc(vid));
-  } catch (e) {
-    // 部分环境详情也要 dynamic scope，再试一次常见路径
-    try {
-      detail = await edgeGet(origin, "/api/videos/" + enc(vid) + "?page_texts=0");
-    } catch (e2) {
-      throw e;
-    }
-  }
+  var detail = await apiGetSmart(origin, "/api/videos/" + enc(vid));
+  var title = (detail && (detail.title || detail.name)) || "作品 " + vid;
+  var cover = proxiedCoverFixed(params, origin, pickCoverField(detail));
+  var desc = (detail && (detail.description || detail.desc || detail.intro || detail.summary)) || "";
 
-  var title =
-    (detail && (detail.title || detail.name)) || ("作品 " + vid);
-  var cover = pickCover(detail);
-  if (cover && cover.indexOf("//") === 0) cover = "https:" + cover;
-  if (cover && cover.charAt(0) === "/") cover = origin + cover;
-  var desc =
-    (detail && (detail.desc || detail.description || detail.intro || detail.summary)) ||
-    "";
-
-  // 分集列表
   var eps = [];
   if (detail) {
     if (Array.isArray(detail.episodes)) eps = detail.episodes;
     else if (Array.isArray(detail.episode_list)) eps = detail.episode_list;
-    else if (detail.episode_count) {
-      var n = parseInt(detail.episode_count, 10) || 0;
-      for (var i = 1; i <= n; i++) eps.push({ ep: i, title: "第" + i + "集" });
+    else if (detail.episode_count || detail.total_episodes) {
+      var n = parseInt(detail.episode_count || detail.total_episodes, 10) || 0;
+      for (var i = 1; i <= n; i++) eps.push({ ep_num: i, title: "第" + i + "集" });
     }
   }
-  if (!eps.length) {
-    // 至少给 1 集入口
-    eps = [{ ep: 1, title: "第1集" }];
-  }
+  if (!eps.length) eps = [{ ep_num: 1, title: "第1集" }];
+
+  var firstUrl = "";
+  try {
+    var firstEp = eps[0].ep_num != null ? eps[0].ep_num : (eps[0].ep != null ? eps[0].ep : 1);
+    firstUrl = await tryResolvePlay(origin, vid, firstEp);
+  } catch (e) { firstUrl = ""; }
 
   var episodeItems = [];
   for (var j = 0; j < eps.length; j++) {
     var ep = eps[j] || {};
-    var epNum = ep.ep != null ? ep.ep : ep.episode != null ? ep.episode : j + 1;
+    var epNum = ep.ep_num != null ? ep.ep_num : (ep.ep != null ? ep.ep : (ep.episode != null ? ep.episode : j + 1));
     var epTitle = ep.title || ep.name || ("第" + epNum + "集");
     var playUrl = extractPlayUrl(ep);
-
-    // 若分集本身没地址，尝试按集拉取播放（可能失败/需登录）
-    if (!playUrl) {
-      try {
-        var pb = null;
-        try {
-          pb = await edgePost(
-            origin,
-            "/api/videos/" + enc(vid) + "/episodes/" + enc(epNum) + "/playback",
-            {}
-          );
-        } catch (e1) {
-          pb = await edgeGet(
-            origin,
-            "/api/videos/" + enc(vid) + "/play?ep=" + enc(epNum) + "&page_texts=0"
-          );
-        }
-        playUrl = extractPlayUrl(pb);
-      } catch (e) {
-        playUrl = "";
-      }
-    }
-
+    if (!playUrl && j === 0 && firstUrl) playUrl = firstUrl;
     var item = {
       id: "hg:" + vid + ":ep:" + epNum,
-      type: playUrl ? "url" : "url",
-      mediaType: "tv",
+      type: "url", mediaType: "tv",
       title: String(epTitle),
       seasonNumber: 1,
       episodeNumber: Number(epNum) || j + 1
     };
     if (playUrl) {
       item.videoUrl = playUrl;
-      // 部分线路需要 Referer
       item.customHeaders = {
         Referer: origin + "/",
-        "User-Agent":
-          "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
+        "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
       };
+    } else {
+      item.link = "hg://video/" + vid + "?ep=" + epNum;
     }
     episodeItems.push(item);
   }
 
-  var hasAnyUrl = episodeItems.some(function (x) {
-    return !!x.videoUrl;
-  });
+  var hasAnyUrl = episodeItems.some(function (x) { return !!x.videoUrl; });
+  var tip = hasAnyUrl ? "" :
+    "\n\n【播放提示】当前线路匿名接口返回的 video_url 为空（源站已对播放启用加密握手）。列表与详情可正常使用；完整播放需支持加密协议的客户端，或换仍开放直链的镜像。";
 
   return {
-    id: "hg:" + vid,
-    type: "url",
-    mediaType: "tv",
+    id: "hg:" + vid, type: "url", mediaType: "tv",
     title: String(title),
     coverUrl: cover || undefined,
     posterPath: cover || undefined,
-    description: hasAnyUrl
-      ? desc
-      : (desc ? desc + "\n\n" : "") +
-        "提示：当前线路未能匿名解析到播放地址，可能需要登录态或 dx150 加密握手。可换镜像线路重试。",
+    description: (desc || "") + tip,
     episodeItems: episodeItems
   };
 }
