@@ -1,14 +1,16 @@
 /**
- * 黄果短剧 - Rex 模块 v1.1.0
- * 修复：封面解密代理、详情不再逐集卡死、优先直连公开 API
+ * 黄果短剧 - Rex 模块 v1.2.0
+ * - 封面：AES 解密代理
+ * - 列表/详情：公开 API
+ * - 播放：dx150-edge-v1（Web Crypto）+ 明文/Worker 回退
  */
 var WidgetMetadata = {
   id: "com.huangguo.duanju",
   title: "黄果短剧",
-  description: "黄果 AI 短剧/漫剧（列表+搜索+详情）。播放依赖线路是否开放匿名地址。",
+  description: "黄果 AI 短剧/漫剧。v1.2 增加 dx150 加密播放解析。",
   author: "adapted",
   site: "https://huangguoai.com",
-  version: "1.1.0",
+  version: "1.2.0",
   requiredVersion: "0.0.1",
   detailCacheDuration: 60,
   globalParams: [
@@ -17,21 +19,27 @@ var WidgetMetadata = {
       title: "线路地址",
       type: "input",
       value: "https://huangguoai.com",
-      description: "可填镜像，末尾不要斜杠"
+      description: "镜像地址，末尾不要斜杠"
     },
     {
       name: "coverProxy",
       title: "封面解密代理",
       type: "input",
       value: "https://huangguo.wulii.de5.net",
-      description: "封面是 AES 密文，需代理解密后才能显示"
+      description: "封面 AES 密文解密代理"
     },
     {
       name: "coverToken",
       title: "封面代理 Token",
       type: "input",
-      value: "hg8f3a2c91b7e04d6a",
-      description: "代理 token，一般不用改"
+      value: "hg8f3a2c91b7e04d6a"
+    },
+    {
+      name: "playProxy",
+      title: "播放解析代理(可选)",
+      type: "input",
+      value: "https://huangguo-parser.13681235735.workers.dev",
+      description: "本机无 WebCrypto 时回退用的解析 Worker，可留空"
     }
   ],
   modules: [
@@ -54,19 +62,17 @@ var WidgetMetadata = {
       title: "排行榜",
       functionName: "loadRank",
       cacheDuration: 600,
-      params: [
-        {
-          name: "kind",
-          title: "榜单",
-          type: "enumeration",
-          value: "hot",
-          enumOptions: [
-            { title: "热门", value: "hot" },
-            { title: "推荐", value: "recommend" },
-            { title: "潜力", value: "potential" }
-          ]
-        }
-      ]
+      params: [{
+        name: "kind",
+        title: "榜单",
+        type: "enumeration",
+        value: "hot",
+        enumOptions: [
+          { title: "热门", value: "hot" },
+          { title: "推荐", value: "recommend" },
+          { title: "潜力", value: "potential" }
+        ]
+      }]
     },
     {
       id: "ai_duanju",
@@ -149,9 +155,10 @@ function coverProxyBase(params) {
 function coverToken(params) {
   return String((params && params.coverToken) || "hg8f3a2c91b7e04d6a");
 }
-function enc(s) {
-  return encodeURIComponent(String(s == null ? "" : s));
+function playProxyBase(params) {
+  return String((params && params.playProxy) || "").replace(/\/+$/, "");
 }
+function enc(s) { return encodeURIComponent(String(s == null ? "" : s)); }
 function safeJson(text) {
   if (text == null || text === "") return null;
   if (typeof text === "object") return text;
@@ -161,7 +168,8 @@ function commonHeaders(origin) {
   return {
     Accept: "application/json, text/plain, */*",
     "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1",
-    Referer: origin + "/"
+    Referer: origin + "/",
+    Origin: origin
   };
 }
 function unwrap(body) {
@@ -180,29 +188,18 @@ async function apiGet(origin, pathWithQuery) {
   if (data && typeof data === "object" && "status" in data) return unwrap(data);
   return data;
 }
-async function edgeGet(origin, pathWithQuery) {
-  var envelope = { method: "GET", path: pathWithQuery, body: "", content_type: "" };
-  var headers = Object.assign(commonHeaders(origin), { "Content-Type": "application/json" });
-  try {
-    var pubResp = await Widget.http.post(origin + "/api/public/request", envelope, {
-      headers: Object.assign({}, headers, { "X-HG-Public-JSON": "1" })
-    });
-    var pubStatus = pubResp.statusCode != null ? pubResp.statusCode : pubResp.status;
-    var pubText = typeof pubResp.data === "string" ? pubResp.data : JSON.stringify(pubResp.data || "");
-    if (pubStatus >= 200 && pubStatus < 300) return unwrap(pubText);
-  } catch (e) {}
-  var legResp = await Widget.http.post(origin + "/api/edge/request", envelope, { headers: headers });
-  var legStatus = legResp.statusCode != null ? legResp.statusCode : legResp.status;
-  var legText = typeof legResp.data === "string" ? legResp.data : JSON.stringify(legResp.data || "");
-  if (legStatus < 200 || legStatus >= 300) throw new Error("HTTP " + legStatus);
-  return unwrap(legText);
-}
-async function apiGetSmart(origin, pathWithQuery) {
-  try { return await apiGet(origin, pathWithQuery); }
-  catch (e1) {
-    try { return await edgeGet(origin, pathWithQuery); }
-    catch (e2) { throw e1; }
+async function apiPostJson(origin, path, bodyObj) {
+  var resp = await Widget.http.post(origin + path, bodyObj == null ? {} : bodyObj, {
+    headers: Object.assign(commonHeaders(origin), { "Content-Type": "application/json" })
+  });
+  var status = resp.statusCode != null ? resp.statusCode : resp.status;
+  var data = resp.data;
+  if (status < 200 || status >= 300) throw new Error("HTTP " + status);
+  if (typeof data === "string") {
+    var j = safeJson(data);
+    return j != null ? j : data;
   }
+  return data;
 }
 function absUrl(origin, u) {
   u = String(u || "").trim();
@@ -268,43 +265,195 @@ function extractPlayUrl(obj) {
   if (obj.streams) {
     if (typeof obj.streams.main === "string" && obj.streams.main.trim()) return obj.streams.main.trim();
     if (typeof obj.streams.hevc === "string" && obj.streams.hevc.trim()) return obj.streams.hevc.trim();
+    if (typeof obj.streams.preview === "string" && obj.streams.preview.trim()) return obj.streams.preview.trim();
   }
   if (typeof obj.url === "string" && obj.url.trim() && /\.(m3u8|mp4)(\?|$)/i.test(obj.url)) return obj.url.trim();
   if (typeof obj.play_url === "string" && obj.play_url.trim()) return obj.play_url.trim();
   return "";
 }
-async function tryResolvePlay(origin, vid, epNum) {
-  var paths = [
-    "/api/videos/" + enc(vid) + "/play?ep=" + enc(epNum) + "&page_texts=0",
-    "/api/videos/" + enc(vid) + "/play?ep=" + enc(epNum)
-  ];
-  for (var i = 0; i < paths.length; i++) {
-    try {
-      var data = await apiGetSmart(origin, paths[i]);
-      var u = extractPlayUrl(data);
-      if (u) return u;
-    } catch (e) {}
+
+// ========== dx150-edge-v1 (Web Crypto) ==========
+function dxB64u(bytes) {
+  var s = "";
+  var arr = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  for (var i = 0; i < arr.length; i += 0x8000) {
+    s += String.fromCharCode.apply(null, arr.subarray(i, i + 0x8000));
   }
+  return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+function dxUb64u(v) {
+  var s = atob(String(v).replace(/-/g, "+").replace(/_/g, "/"));
+  var b = new Uint8Array(s.length);
+  for (var i = 0; i < s.length; i++) b[i] = s.charCodeAt(i);
+  return b;
+}
+function dxB64(bytes) {
+  var s = "";
+  var arr = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  for (var i = 0; i < arr.length; i += 0x8000) {
+    s += String.fromCharCode.apply(null, arr.subarray(i, i + 0x8000));
+  }
+  return btoa(s);
+}
+function dxUb64(v) {
+  var s = atob(String(v));
+  var b = new Uint8Array(s.length);
+  for (var i = 0; i < s.length; i++) b[i] = s.charCodeAt(i);
+  return b;
+}
+function dxNonce(seq) {
+  var b = new Uint8Array(12);
+  new DataView(b.buffer).setUint32(8, seq >>> 0, false);
+  return b;
+}
+function hasSubtle() {
+  try {
+    return !!(typeof crypto !== "undefined" && crypto.subtle && crypto.subtle.generateKey);
+  } catch (e) {
+    return false;
+  }
+}
+
+var _dxSession = null;
+async function dxOpen(origin) {
+  var subtle = crypto.subtle;
+  var enc = new TextEncoder();
+  var ecdh = { name: "ECDH", namedCurve: "P-256" };
+  var pair = await subtle.generateKey(ecdh, false, ["deriveBits"]);
+  var pub = new Uint8Array(await subtle.exportKey("raw", pair.publicKey));
+  var helloBody = { v: 1, type: "hello", client_pub: dxB64u(pub) };
+  var hello = await apiPostJson(origin, "/api/playback/request", helloBody);
+  if (!hello || hello.v !== 1 || hello.type !== "hello") throw new Error("dx bad hello");
+  var sp = await subtle.importKey("raw", dxUb64u(hello.server_pub), ecdh, false, []);
+  var shared = await subtle.deriveBits({ name: "ECDH", public: sp }, pair.privateKey, 256);
+  var hkdf = await subtle.importKey("raw", shared, "HKDF", false, ["deriveKey"]);
+  var salt = dxUb64u(hello.salt);
+  var infoBase = ["dx150-edge-v1", "playback", hello.site || origin.replace(/^https?:\/\//, ""), hello.kid, hello.sid].join("\n");
+  var mk = function (d, usage) {
+    return subtle.deriveKey(
+      { name: "HKDF", hash: "SHA-256", salt: salt, info: enc.encode(infoBase + "\n" + d) },
+      hkdf,
+      { name: "AES-GCM", length: 256 },
+      false,
+      [usage]
+    );
+  };
+  var keys = await Promise.all([mk("req", "encrypt"), mk("res", "decrypt")]);
+  var lt = Math.floor(Date.now() / 1000);
+  _dxSession = {
+    origin: origin,
+    info: infoBase,
+    kid: hello.kid,
+    sid: hello.sid,
+    off: (hello.server_time || lt) - lt,
+    exp: lt + ((hello.expires_at || lt + 300) - (hello.server_time || lt)),
+    seq: 0,
+    rk: keys[0],
+    sk: keys[1]
+  };
+  return _dxSession;
+}
+
+async function dxCall(origin, packet) {
+  var subtle = crypto.subtle;
+  var enc = new TextEncoder();
+  var dec = new TextDecoder();
+  var s = _dxSession;
+  if (!s || s.origin !== origin || s.exp <= Math.floor(Date.now() / 1000) + 5) {
+    s = await dxOpen(origin);
+  }
+  var seq = ++s.seq;
+  var ts = Math.floor(Date.now() / 1000) + s.off;
+  var iv = dxNonce(seq);
+  var aadReq = enc.encode([s.info, "req", seq, ts].join("\n"));
+  var plain = enc.encode(JSON.stringify({ request: packet }));
+  var ct = new Uint8Array(await subtle.encrypt({ name: "AES-GCM", iv: iv, additionalData: aadReq }, s.rk, plain));
+  var callBody = {
+    v: 1, type: "call", kid: s.kid, sid: s.sid, seq: seq, ts: ts, ciphertext: dxB64u(ct)
+  };
+  var res = await apiPostJson(origin, "/api/playback/request", callBody);
+  if (!res || !res.ciphertext) {
+    _dxSession = null;
+    throw new Error("dx call no ciphertext");
+  }
+  var aadRes = enc.encode([s.info, "res", seq, ts].join("\n"));
+  var pt = await subtle.decrypt({ name: "AES-GCM", iv: iv, additionalData: aadRes }, s.sk, dxUb64u(res.ciphertext));
+  var inner = JSON.parse(dec.decode(pt));
+  var bodyText = "";
+  if (inner.body) {
+    try { bodyText = dec.decode(dxUb64(inner.body)); } catch (e) { bodyText = String(inner.body); }
+  }
+  return { status: inner.status, body: bodyText };
+}
+
+async function playViaDx(origin, vid, ep) {
+  if (!hasSubtle()) return "";
+  var packet = {
+    method: "POST",
+    path: "/api/videos/" + vid + "/episodes/" + ep + "/playback",
+    body: dxB64(new TextEncoder().encode("{}")),
+    content_type: "application/json",
+    visitor_id: ""
+  };
+  var r = await dxCall(origin, packet);
+  if (r.status !== 200) return "";
+  var j = safeJson(r.body) || {};
+  var data = j.data || j;
+  return extractPlayUrl(data);
+}
+
+async function playViaProxy(params, vid, ep) {
+  var proxy = playProxyBase(params);
+  if (!proxy) return "";
+  try {
+    var url = proxy + "/api/play?url=" + enc(vid) + "&ep=" + enc(ep);
+    var resp = await Widget.http.get(url, {
+      headers: {
+        Accept: "application/json",
+        "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15",
+        Referer: "https://drdrdrrddrdr.github.io/"
+      }
+    });
+    var data = typeof resp.data === "string" ? safeJson(resp.data) : resp.data;
+    if (data && data.url) return String(data.url);
+  } catch (e) {}
+  return "";
+}
+
+async function tryResolvePlay(origin, params, vid, epNum) {
+  try {
+    var data = await apiGet(origin, "/api/videos/" + enc(vid) + "/play?ep=" + enc(epNum) + "&page_texts=0");
+    var u = extractPlayUrl(data);
+    if (u) return u;
+  } catch (e) {}
+  try {
+    var u2 = await playViaDx(origin, vid, epNum);
+    if (u2) return u2;
+  } catch (e2) {}
+  try {
+    var u3 = await playViaProxy(params, vid, epNum);
+    if (u3) return u3;
+  } catch (e3) {}
   return "";
 }
 
 async function loadNewest(params) {
   var origin = baseOrigin(params);
   var page = Math.max(1, parseInt(params.page || "1", 10) || 1);
-  var data = await apiGetSmart(origin, "/api/videos?page=" + page + "&size=20&page_size=20&sort=new");
+  var data = await apiGet(origin, "/api/videos?page=" + page + "&size=20&page_size=20&sort=new");
   return mapList(data, origin, params);
 }
 async function loadHot(params) {
   var origin = baseOrigin(params);
   var page = Math.max(1, parseInt(params.page || "1", 10) || 1);
-  var data = await apiGetSmart(origin, "/api/videos?page=" + page + "&size=20&page_size=20&sort=hot");
+  var data = await apiGet(origin, "/api/videos?page=" + page + "&size=20&page_size=20&sort=hot");
   return mapList(data, origin, params);
 }
 async function loadRank(params) {
   var origin = baseOrigin(params);
   var kind = params.kind || "hot";
   if (kind !== "recommend" && kind !== "potential") kind = "hot";
-  var data = await apiGetSmart(origin, "/api/ranks/" + enc(kind));
+  var data = await apiGet(origin, "/api/ranks/" + enc(kind));
   return mapList(data, origin, params);
 }
 async function loadCategory(params) {
@@ -312,8 +461,7 @@ async function loadCategory(params) {
   var cate = params.cate || "ai-duanju";
   var sort = params.sort || "latest";
   var page = Math.max(1, parseInt(params.page || "1", 10) || 1);
-  var path = "/api/videos/category/" + enc(cate) + "?page=" + page + "&size=20&page_size=20&sort=" + enc(sort);
-  var data = await apiGetSmart(origin, path);
+  var data = await apiGet(origin, "/api/videos/category/" + enc(cate) + "?page=" + page + "&size=20&page_size=20&sort=" + enc(sort));
   return mapList(data, origin, params);
 }
 async function loadOriginal(params) {
@@ -323,7 +471,7 @@ async function loadOriginal(params) {
   var path = (sort === "ai-manju" || sort === "ai-duanju")
     ? "/api/videos/category/" + enc(sort) + "?is_original=1&page=" + page + "&size=20&page_size=20&sort=latest"
     : "/api/videos?is_original=1&page=" + page + "&size=20&page_size=20&sort=new";
-  var data = await apiGetSmart(origin, path);
+  var data = await apiGet(origin, path);
   return mapList(data, origin, params);
 }
 async function searchVideos(params) {
@@ -331,7 +479,7 @@ async function searchVideos(params) {
   var q = params.keyword || params.q || params.wd || "";
   var page = Math.max(1, parseInt(params.page || "1", 10) || 1);
   if (!String(q).trim()) return [];
-  var data = await apiGetSmart(origin, "/api/search?q=" + enc(q) + "&page=" + page + "&size=20&type=video");
+  var data = await apiGet(origin, "/api/search?q=" + enc(q) + "&page=" + page + "&size=20&type=video");
   return mapList(data, origin, params);
 }
 
@@ -341,7 +489,7 @@ async function loadDetail(link, params) {
   var vid = parseVideoId(link);
   if (!vid) throw new Error("无效作品链接: " + link);
 
-  var detail = await apiGetSmart(origin, "/api/videos/" + enc(vid));
+  var detail = await apiGet(origin, "/api/videos/" + enc(vid));
   var title = (detail && (detail.title || detail.name)) || "作品 " + vid;
   var cover = proxiedCoverFixed(params, origin, pickCoverField(detail));
   var desc = (detail && (detail.description || detail.desc || detail.intro || detail.summary)) || "";
@@ -357,23 +505,21 @@ async function loadDetail(link, params) {
   }
   if (!eps.length) eps = [{ ep_num: 1, title: "第1集" }];
 
-  var firstUrl = "";
-  try {
-    var firstEp = eps[0].ep_num != null ? eps[0].ep_num : (eps[0].ep != null ? eps[0].ep : 1);
-    firstUrl = await tryResolvePlay(origin, vid, firstEp);
-  } catch (e) { firstUrl = ""; }
-
+  var maxEp = Math.min(eps.length, 12);
   var episodeItems = [];
   for (var j = 0; j < eps.length; j++) {
     var ep = eps[j] || {};
     var epNum = ep.ep_num != null ? ep.ep_num : (ep.ep != null ? ep.ep : (ep.episode != null ? ep.episode : j + 1));
     var epTitle = ep.title || ep.name || ("第" + epNum + "集");
     var playUrl = extractPlayUrl(ep);
-    if (!playUrl && j === 0 && firstUrl) playUrl = firstUrl;
+    if (!playUrl && j < maxEp) {
+      try { playUrl = await tryResolvePlay(origin, params, vid, epNum); } catch (e) { playUrl = ""; }
+    }
     var item = {
       id: "hg:" + vid + ":ep:" + epNum,
-      type: "url", mediaType: "tv",
-      title: String(epTitle),
+      type: "url",
+      mediaType: "tv",
+      title: String(epTitle).length > 40 ? ("第" + epNum + "集") : String(epTitle),
       seasonNumber: 1,
       episodeNumber: Number(epNum) || j + 1
     };
@@ -383,18 +529,18 @@ async function loadDetail(link, params) {
         Referer: origin + "/",
         "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
       };
-    } else {
-      item.link = "hg://video/" + vid + "?ep=" + epNum;
     }
     episodeItems.push(item);
   }
 
   var hasAnyUrl = episodeItems.some(function (x) { return !!x.videoUrl; });
   var tip = hasAnyUrl ? "" :
-    "\n\n【播放提示】当前线路匿名接口返回的 video_url 为空（源站已对播放启用加密握手）。列表与详情可正常使用；完整播放需支持加密协议的客户端，或换仍开放直链的镜像。";
+    "\n\n【播放失败】无法通过 dx150/明文接口拿到 m3u8。请确认：1) 设备支持 WebCrypto；2) 线路可访问；3) 可填写播放解析代理。";
 
   return {
-    id: "hg:" + vid, type: "url", mediaType: "tv",
+    id: "hg:" + vid,
+    type: "url",
+    mediaType: "tv",
     title: String(title),
     coverUrl: cover || undefined,
     posterPath: cover || undefined,
