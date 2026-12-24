@@ -13,12 +13,27 @@ function fetchJSON(url) {
   }, () => null);
 }
 
+function checkSongZhong() {
+  const req = { url: "https://www.google.com/search?q=test", headers: { "User-Agent": "Mozilla/5.0" } };
+  if (nodeName) req.opts = { policy: nodeName };
+  return $task.fetch(req).then(r => {
+    const body = r.body || "";
+    if (body.indexOf("/sorry/") !== -1 || body.indexOf("unusual traffic") !== -1) return "被风控拦截";
+    const m = body.match(/"GL":"([A-Z]{2})"/) || body.match(/gl=([A-Z]{2})/);
+    if (m) return m[1] === "CN" ? "送中 (Google判定中国)" : "未送中 (Google判定 " + m[1] + ")";
+    if (body.indexOf("google.com.hk") !== -1) return "疑似送中 (跳香港)";
+    return "无法判定";
+  }, () => "检测失败");
+}
+
 Promise.all([
   fetchJSON("http://ip-api.com/json/?fields=status,country,city,isp,org,as,proxy,hosting,mobile,query"),
-  fetchJSON("https://ipwho.is/")
+  fetchJSON("https://ipwho.is/"),
+  checkSongZhong()
 ]).then(results => {
   const a = results[0] || {};
   const b = results[1] || {};
+  const songzhong = results[2] || "无法判定";
 
   if (!a.query && !b.ip) {
     $done({ title: "IP纯净度查询", htmlMessage: "<p style=\"text-align:center\">查询失败, 检查节点是否连通</p>" });
@@ -68,6 +83,7 @@ Promise.all([
     "<p style=\"text-align:center\"><b>类型:</b> " + tags.join(" / ") + "</p>",
     "<p style=\"text-align:center\"><b>ISP:</b> " + isp + "</p>",
     "<p style=\"text-align:center\">" + asn + "</p>",
+    "<p style=\"text-align:center\"><b>送中:</b> " + songzhong + "</p>",
     nodeName ? "<p style=\"text-align:center;color:#ff3b30\">节点 ➟ " + nodeName + "</p>" : ""
   ].join("");
 
