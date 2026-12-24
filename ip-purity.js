@@ -27,7 +27,7 @@ function checkSongZhong() {
 }
 
 Promise.all([
-  fetchJSON("http://ip-api.com/json/?fields=status,country,city,isp,org,as,proxy,hosting,mobile,query"),
+  fetchJSON("http://ip-api.com/json/?lang=zh-CN&fields=status,country,city,isp,org,as,proxy,hosting,mobile,query"),
   fetchJSON("https://ipwho.is/"),
   checkSongZhong()
 ]).then(results => {
