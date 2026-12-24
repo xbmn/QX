@@ -3,8 +3,12 @@
 // event-interaction https://raw.githubusercontent.com/xbmn/QX/main/ip-purity.js, tag=IP纯净度查询, img-url=checkmark.shield.system, enabled=true
 // 数据源: ip-api.com + ipwho.is (免费, 无需 key)
 
+const nodeName = ($environment && $environment.params) ? $environment.params : null;
+
 function fetchJSON(url) {
-  return $task.fetch({ url: url }).then(r => {
+  const req = { url: url };
+  if (nodeName) req.opts = { policy: nodeName };
+  return $task.fetch(req).then(r => {
     try { return JSON.parse(r.body); } catch (e) { return null; }
   }, () => null);
 }
@@ -63,7 +67,8 @@ Promise.all([
     "<p style=\"text-align:center\"><b>位置:</b> " + country + " " + city + "</p>",
     "<p style=\"text-align:center\"><b>类型:</b> " + tags.join(" / ") + "</p>",
     "<p style=\"text-align:center\"><b>ISP:</b> " + isp + "</p>",
-    "<p style=\"text-align:center\">" + asn + "</p>"
+    "<p style=\"text-align:center\">" + asn + "</p>",
+    nodeName ? "<p style=\"text-align:center;color:#ff3b30\">节点 ➟ " + nodeName + "</p>" : ""
   ].join("");
 
   $done({ title: "IP纯净度查询", htmlMessage: html });
