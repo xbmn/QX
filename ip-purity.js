@@ -14,24 +14,14 @@ function fetchJSON(url) {
 }
 
 function checkSongZhong() {
-  const req = { url: "https://www.google.com/search?q=test&hl=en", headers: { "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15" } };
+  const req = { url: "https://www.youtube.com/premium", headers: { "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15" } };
   if (nodeName) req.opts = { policy: nodeName };
   return $task.fetch(req).then(r => {
     const body = r.body || "";
-    if (body.indexOf("/sorry/") !== -1 || body.indexOf("unusual traffic") !== -1) return "被风控拦截";
-    const patterns = [
-      /"GL":"([A-Z]{2})"/,
-      /"countryCode":"([A-Z]{2})"/,
-      /google\.com\/search\?[^"]*gl=([A-Z]{2})/,
-      /data-gl="([A-Z]{2})"/,
-      /"hl":"[a-z-]+","gl":"([A-Z]{2})"/
-    ];
-    for (const p of patterns) {
-      const m = body.match(p);
-      if (m) return m[1] === "CN" ? "送中 (Google判定中国)" : "未送中 (Google判定 " + m[1] + ")";
-    }
-    if (body.indexOf("google.com.hk") !== -1) return "疑似送中 (跳香港)";
-    if (body.indexOf("www.google.com") !== -1 && body.length > 1000) return "未送中 (页面正常)";
+    const m = body.match(/"countryCode":"([A-Z]{2})"/) || body.match(/"GL":"([A-Z]{2})"/) || body.match(/"country_code":"([A-Z]{2})"/);
+    if (m) return m[1] === "CN" ? "送中 (Google判定中国)" : "未送中 (Google判定 " + m[1] + ")";
+    if (body.indexOf("not available in your country") !== -1) return "疑似送中 (地区不支持)";
+    if (body.length > 5000) return "未送中 (页面正常)";
     return "无法判定";
   }, () => "检测失败");
 }
