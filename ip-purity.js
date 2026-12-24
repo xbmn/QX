@@ -1,8 +1,7 @@
-// IP 纯净度查询 - Quantumult X 任务脚本
+// IP 纯净度查询 - Quantumult X event-interaction 脚本
 // 用法: 在 QX [task_local] 添加:
 // event-interaction https://raw.githubusercontent.com/xbmn/QX/main/ip-purity.js, tag=IP纯净度查询, img-url=checkmark.shield.system, enabled=true
 // 数据源: ip-api.com + ipwho.is (免费, 无需 key)
-// 说明: 纯净度为多维度估算分, 非官方评级
 
 function fetchJSON(url) {
   return $task.fetch({ url: url }).then(r => {
@@ -18,8 +17,7 @@ Promise.all([
   const b = results[1] || {};
 
   if (!a.query && !b.ip) {
-    $notify("IP纯净度查询", "查询失败", "两个数据源都没返回, 检查节点是否连通");
-    $done();
+    $done({ title: "IP纯净度查询", htmlMessage: "<p style=\"text-align:center\">查询失败, 检查节点是否连通</p>" });
     return;
   }
 
@@ -52,16 +50,21 @@ Promise.all([
   if (score > 100) score = 100;
   if (score < 0) score = 0;
 
-  let level;
-  if (score >= 85) level = "极纯净";
-  else if (score >= 65) level = "较纯净";
-  else if (score >= 45) level = "一般";
-  else level = "不纯净";
+  let level, color;
+  if (score >= 85) { level = "极纯净"; color = "#34c759"; }
+  else if (score >= 65) { level = "较纯净"; color = "#a3c614"; }
+  else if (score >= 45) { level = "一般"; color = "#ff9500"; }
+  else { level = "不纯净"; color = "#ff3b30"; }
 
-  const title = "纯净度 " + score + "分 · " + level;
-  const subtitle = ip + " " + country + " " + city;
-  const body = "类型: " + tags.join(" / ") + "\nISP: " + isp + "\n" + asn;
+  const html = [
+    "<p style=\"text-align:center;font-size:22px;font-weight:bold;color:" + color + "\">" + score + " 分 · " + level + "</p>",
+    "<p style=\"text-align:center\">--------------------------</p>",
+    "<p style=\"text-align:center\"><b>出口IP:</b> " + ip + "</p>",
+    "<p style=\"text-align:center\"><b>位置:</b> " + country + " " + city + "</p>",
+    "<p style=\"text-align:center\"><b>类型:</b> " + tags.join(" / ") + "</p>",
+    "<p style=\"text-align:center\"><b>ISP:</b> " + isp + "</p>",
+    "<p style=\"text-align:center\">" + asn + "</p>"
+  ].join("");
 
-  $notify(title, subtitle, body);
-  $done();
+  $done({ title: "IP纯净度查询", htmlMessage: html });
 });
