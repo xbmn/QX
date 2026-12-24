@@ -52,6 +52,7 @@ payload:
   - DOMAIN-SUFFIX,colab.research.google.com
   - DOMAIN-SUFFIX,developerprofiles.google.com
   - DOMAIN-SUFFIX,googleusercontent.com
+  - DOMAIN,cloudcode-pa.googleapis.com
   - DOMAIN-SUFFIX,googleapis.com
   - DOMAIN-SUFFIX,proactivebackend-pa.googleapis.com
 
